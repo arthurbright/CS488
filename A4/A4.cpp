@@ -1,0 +1,597 @@
+// Termm--Fall 2020
+
+// UNCOMMENT THIS TO ENABLE 3x3 SUPERSAMPLING
+// #define SUPERSAMPLE
+// #define PHONG
+
+#include <glm/ext.hpp>
+#include <vector>
+#include <map>
+
+#include "A4.hpp"
+#include "SceneNode.hpp"
+#include "GeometryNode.hpp"
+#include "PhongMaterial.hpp"
+#include "Mesh.hpp"
+#include "polyroots.hpp"
+
+using namespace glm;
+using namespace std;
+
+struct Intersection{
+	bool intersected;
+	vec3 location;
+	vec3 normal;
+	GeometryNode* object;
+	float t;
+
+	Intersection(): intersected(false), location(vec3(0)), normal(vec3(0)), object(nullptr), t(0) {}
+
+	Intersection(bool i, vec3 l, vec3 n, GeometryNode* ob, float t): t(t), intersected(i), location(l), normal(n), object(ob) {}
+
+};
+
+// l is going in
+inline vec3 my_reflect(const vec3& l, const vec3& n){
+	return l - 2.0f * glm::dot(l, n) * n;
+}
+
+// l is going in
+inline vec3 my_refract(const vec3& l, const vec3& n, const float& eta){
+
+    float cosi = -glm::dot(l, n);
+    float k = 1.0f - eta * eta * (1.0f - cosi * cosi);
+
+    if (k < 0.0f) return vec3(0.0f); // total internal reflection
+
+    return eta * (l) + (eta * cosi - sqrt(k)) * n;
+}
+
+// schlick approximation
+inline float fresnel(const float& n1, const float& n2, const vec3& l, const vec3& n, const float& reflectiveness){
+	float r0 = glm::pow((n1-n2) / (n1+n2), 2);
+	float cosX = -dot(l, n);
+	if (n1 > n2)
+	{
+		float sinT2 = glm::pow(n1/n2, 2)*(1.0-cosX*cosX);
+		//TIR
+		if (sinT2 > 1.0) return 1.0;
+		cosX = sqrt(1.0-sinT2);
+	}
+	float ret = r0+(1.0-r0)*glm::pow(1.0 - cosX, 5);
+
+	// adjust reflect multiplier for object reflectivity
+	ret = (reflectiveness + (1.0-reflectiveness) * ret);
+	return ret;
+}
+
+const float eps = 0.000001f;
+
+inline vec3 kd_to_absorbance(const vec3& kd){
+	return -glm::log(glm::max(kd, eps));
+}
+
+inline vec3 transform(const mat4& M, const vec3& v){
+	return vec3(M * vec4(v, 1.0f));
+}
+
+inline vec3 itransform(const vec3& v, const mat4& M){
+	return vec3(vec4(v, 1.0f) * M);
+}
+
+inline vec3 transform_normal(const mat3& M, const vec3&v){
+	return glm::transpose(M) * v;
+}
+
+class RayCaster{
+public:
+	// What to render  
+	SceneNode * root;
+
+	// Image to write to, set to a given width and height  
+	Image & image;
+
+	// Viewing parameters  
+	const glm::vec3 & eye;
+	const glm::vec3 & view;
+	const glm::vec3 & up;
+	double fovy;
+
+	// Lighting parameters  
+	const glm::vec3 & ambient;
+	const std::list<Light *> & lights;
+
+	const vec3 brown = vec3(87, 69, 51)/255.0f;
+	const vec3 white = vec3(1.0f);
+	const vec3 blue = vec3(71, 108, 201)/255.0f;
+
+	vector<GeometryNode*> geos;
+
+	map<GeometryNode*, mat4> transformations;
+	map<GeometryNode*, mat4> inv_transformations;
+
+	vector<mat4> transformation_stack;
+	vector<mat4> inv_transformation_stack;
+	// Bake all transformations needed for hierarchical ray tracing
+	void bake(SceneNode* node){
+		if (node->m_nodeType == NodeType::GeometryNode){
+			// GEOMETRY NODE
+			GeometryNode * geometryNode = static_cast<GeometryNode *>(node);
+			// if already seen, make a copy
+			if(transformations.count(geometryNode)){
+				GeometryNode* newNode = new GeometryNode(geometryNode->m_name,
+				geometryNode->m_primitive, geometryNode->m_material);
+				geometryNode = newNode;
+			}
+			transformation_stack.push_back(node->invtrans);
+			inv_transformation_stack.push_back(node->trans);
+
+			mat4 W = mat4(1.0f);
+			mat4 Wi = mat4(1.0f);
+			for(auto trans: transformation_stack){
+				W = trans * W;
+			}
+			for(auto trans: inv_transformation_stack){
+				Wi = Wi * trans;
+			}
+			transformations[geometryNode] = W;
+			inv_transformations[geometryNode] = Wi;
+			geos.push_back(geometryNode);
+		}
+		else{
+			// NODE NODE
+			transformation_stack.push_back(node->invtrans);
+			inv_transformation_stack.push_back(node->trans);
+		}
+
+		for(SceneNode* s: node->children){
+			bake(s);
+		}
+
+		transformation_stack.pop_back();
+		inv_transformation_stack.pop_back();
+	}
+
+
+
+	RayCaster(
+		// What to render  
+		SceneNode * root,
+
+		// Image to write to, set to a given width and height  
+		Image & image,
+
+		// Viewing parameters  
+		const glm::vec3 & eye,
+		const glm::vec3 & view,
+		const glm::vec3 & up,
+		double fovy,
+
+		// Lighting parameters  
+		const glm::vec3 & ambient,
+		const std::list<Light *> & lights
+	): root(root), image(image), eye(eye), view(view), up(up), fovy(fovy), ambient(ambient), lights(lights){
+		
+		bake(root);
+	}
+
+	vec3 get_background_color(vec3 to){
+		// compute simple background color
+		float yt = glm::degrees(glm::asin(to[1]/glm::length(to)));
+
+		vec3 background_color = brown;
+		float r_down = 5;
+		float r_up = 20;
+		if(yt >= 0 && yt <= r_up) background_color = white + glm::smoothstep(0.0f, 1.0f, (yt)/r_up) * (blue - white);
+		else if(yt < 0 && yt >= - r_down) background_color = white + glm::smoothstep(0.0f, 1.0f, (- yt)/r_down) * (brown - white);
+		else if(yt >= r_up) background_color = blue;
+		else background_color = brown;
+
+		return background_color;
+	}
+
+	const float RAYCAST_MIN_DIST = 0.01f;
+
+
+	// NOTE: DOES NOT RETURN GEOMETRTY NODE POINTER
+	Intersection computeIntersectionTri(const vec3& from, const vec3& to, const vec3& p0, const vec3& p1, const vec3& p2, bool quad=false){
+		// system of equations:
+		vec3 B = from - p0;
+		vec3 c1 = p1 - p0;
+		vec3 c2 = p2 - p0;
+		vec3 d = from - to;
+		// mat3 M = mat3(
+		// 	p1 - p0, p2 - p0, -(to - from)
+		// );
+
+		float detM = glm::determinant(mat3(c1, c2, d));
+		float detX = glm::determinant(mat3(B,  c2, d));
+		float detY = glm::determinant(mat3(c1, B,  d));
+		float detT = glm::determinant(mat3(c1, c2,  B));
+
+		if (glm::abs(detM) < 1e-6f) return Intersection();
+
+		float x = detX/detM;
+		float y = detY/detM;
+		float t = detT/detM;
+
+		if(t * glm::distance(from, to) <= RAYCAST_MIN_DIST) return Intersection();
+
+		if(quad == false && x + y <= 1 && x >= 0 && y >= 0){
+			return Intersection(true, p0 + (p1 - p0) * x + (p2 - p0) * y, 
+			glm::cross(p1 - p0, p2 - p0), nullptr, t);
+		} else if(quad == true && 0 <= x && x <= 1 && 0 <= y && y <= 1){
+			return Intersection{true, p0 + (p1 - p0) * x + (p2 - p0) * y, 
+			glm::cross(p1 - p0, p2 - p0), nullptr, t};
+		}
+
+		return Intersection();
+	}
+
+	inline Intersection computeIntersectionBox(const vec3& from, const vec3& to, const vec3& c, const vec3& x, const vec3& y, const vec3& z, const float& t_min){
+		// c is lower coordinates
+		const vector<vector<vec3>> triples = {
+			{c + x, c, c + z},
+			{c + y, c, c + x},
+			{c + z, c, c + y},
+			{c+y + z, c+y, c+y + x},
+			{c+z + x, c+z, c+z + y},
+			{c+x + y, c+x, c+x + z}
+		};
+
+		Intersection res = Intersection();
+		res.t = FLT_MAX;
+
+		for(auto& triple: triples){
+			Intersection b = computeIntersectionTri(from, to, triple[1], triple[0], triple[2], true);
+			if(b.intersected && b.t > t_min && b.t < res.t){
+				res = b;
+			}
+		}
+		return res;
+	}
+
+	Intersection computeIntersection(vec3 _from, vec3 _to){
+		bool render_bb = false;
+		#ifdef RENDER_BOUNDING_VOLUMES
+			render_bb = true;
+		#endif
+
+		Intersection res{};
+		res.t = FLT_MAX;
+		for(auto geo: geos){
+			mat4 trans = transformations[geo];
+			mat4 invtrans = inv_transformations[geo];
+			mat3 normaltrans = mat3(trans);
+			vec3 from = transform(trans, _from);
+			vec3 to = transform(trans, _to);
+
+			const float t_min = RAYCAST_MIN_DIST/glm::distance(from, to);
+
+			// NH SPHERE
+			if (NonhierSphere* sphere = dynamic_cast<NonhierSphere*>(geo->m_primitive)) {
+				float rad = sphere->m_radius;
+				vec3 pos = sphere->m_pos;
+
+				float A = glm::dot(to - from, to - from);
+				float B = 2.0f * glm::dot(to - from, from - pos);
+				float C = glm::dot(from - pos, from - pos) - rad * rad;
+
+				double roots[2];
+
+				size_t num_roots = quadraticRoots(A, B, C, roots);
+
+				if(num_roots == 0) continue;
+				float t = roots[0];
+				if(num_roots == 2){
+					if(glm::min(roots[1], roots[0]) > t_min) t = glm::min(roots[1], roots[0]);
+					else t = glm::max(roots[1], roots[0]);
+				}
+				if(t > t_min && t < res.t){
+					res.intersected = true;
+					res.t = t;
+					res.location = transform(invtrans, from + t * (to - from));
+					res.normal = transform_normal(normaltrans, from + t * (to - from) - pos);
+					res.object = geo;
+				}
+			}
+			else if(NonhierBox* cube = dynamic_cast<NonhierBox*>(geo->m_primitive)){
+				// NH BOX
+				const vec3 c = cube->m_pos;
+				const float len = cube->m_size;
+				const vec3 x(len, 0, 0);
+				const vec3 y(0, len, 0);
+				const vec3 z(0, 0, len);
+
+				Intersection b = computeIntersectionBox(from, to, c, x, y, z, t_min);
+				if(b.intersected && b.t > t_min && b.t < res.t){
+					res = b;
+					res.object = geo;
+					res.location = transform(invtrans, res.location);
+					res.normal = transform_normal(normaltrans, res.normal);
+				}
+			}
+			else if(Mesh* mesh = dynamic_cast<Mesh*>(geo->m_primitive)){
+				const vec3 c = mesh->lower;
+				const vec3 x = vec3(mesh->upper[0] - mesh->lower[0], 0.0f, 0.0f);
+				const vec3 y = vec3(0.0f, mesh->upper[1] - mesh->lower[1], 0.0f);
+				const vec3 z = vec3(0.0f, 0.0f, mesh->upper[2] - mesh->lower[2]);
+
+				Intersection b = computeIntersectionBox(from, to, c, x, y, z, t_min);
+
+				if(render_bb){
+					if(b.intersected && b.t > t_min && b.t < res.t){
+						res = b;
+						res.object = geo;
+						res.location = transform(invtrans, res.location);
+						res.normal = transform_normal(normaltrans, res.normal);
+					}
+				}
+				else{
+					if(b.intersected && b.t > 0 && b.t < res.t){
+						// MESH
+						for(auto& tri: mesh->m_faces){
+							Intersection b = computeIntersectionTri(from, to, 
+								mesh->m_vertices[tri.v1], mesh->m_vertices[tri.v2], mesh->m_vertices[tri.v3]);
+							if(b.intersected && b.t > t_min && b.t < res.t){
+								res = b;
+								res.object = geo;
+								res.location = transform(invtrans, res.location);
+								res.normal = transform_normal(normaltrans, res.normal);
+							}
+						}
+					}
+				}
+			}
+			else if(Sphere* sphere = dynamic_cast<Sphere*>(geo->m_primitive)){
+				float A = glm::dot(to - from, to - from);
+				float B = 2.0f * glm::dot(to - from, from);
+				float C = glm::dot(from, from) - 1;
+
+				double roots[2];
+
+				size_t num_roots = quadraticRoots(A, B, C, roots);
+
+				if(num_roots == 0) continue;
+				float t = roots[0];
+				if(num_roots == 2){
+					if(glm::min(roots[1], roots[0]) > t_min) t = glm::min(roots[1], roots[0]);
+					else t = glm::max(roots[1], roots[0]);
+				}
+				if(t > t_min && t < res.t){
+					res.intersected = true;
+					res.t = t;
+					res.location = transform(invtrans, from + t * (to - from));
+					res.normal = transform_normal(normaltrans, from + t * (to - from));
+					res.object = geo;
+				}
+			}
+			else if(Cube* cube = dynamic_cast<Cube*>(geo->m_primitive)){
+				// NH BOX
+				const vec3 x(1, 0, 0);
+				const vec3 y(0, 1, 0);
+				const vec3 z(0, 0, 1);
+				const vec3 c(0, 0, 0);
+
+				Intersection b = computeIntersectionBox(from, to, c, x, y, z, t_min);
+				if(b.intersected && b.t > t_min && b.t < res.t){
+					res = b;
+					res.object = geo;
+					res.location = transform(invtrans, res.location);
+					res.normal = transform_normal(normaltrans, res.normal);
+				}
+			}
+		}
+		return res;
+	}
+	const int MAX_BOUNCES = 6;
+	vec3 get_color(vec3 from, vec3 to, int bounces){
+		Intersection intersection = computeIntersection(from, to);
+
+		if(intersection.intersected){
+			PhongMaterial* mat = static_cast<PhongMaterial*>(intersection.object->m_material);
+			vec3 color;
+			vec3 specular = vec3(0.0f);
+			vec3 diffuse = vec3(0.0f);
+			vec3 nnorm = glm::normalize(intersection.normal);
+
+
+			for(Light* light: lights){
+				// cast shadow ray
+				Intersection shadow_intersection = computeIntersection(intersection.location, light->position);
+				
+				if((!shadow_intersection.intersected) || shadow_intersection.t > 1){
+					vec3 l = glm::normalize(light->position - intersection.location);
+					vec3 view_v = glm::normalize(eye - intersection.location);
+					// vec3 half = glm::normalize(l + view_v);
+					float d = glm::distance(light->position, intersection.location);
+					float att = light->falloff[0] + light->falloff[1] * d + light->falloff[2] * d * d;
+					diffuse +=  (mat->m_kd * glm::clamp(glm::dot(l, nnorm), 0.0f, 1.0f) * light->colour)/att;
+					// PHONG-BLINN
+						// specular += (mat->m_ks * glm::pow(glm::dot(nnorm, half), mat->m_shininess) * light->colour)/att;
+					// PHONG
+					specular += (mat->m_ks * glm::pow(glm::clamp(glm::dot(view_v, my_reflect(-l, nnorm)), 0.0f, 1.0f), mat->m_shininess) * light->colour)/att;
+				}
+			}
+
+			vec3 dir = glm::normalize(to - from);
+
+			#ifdef PHONG
+				vec3 local_color = diffuse +  specular + ambient * mat->m_kd;
+				return local_color;
+			#endif
+
+			vec3 reflected_color = vec3(0.0f);
+			vec3 transmitted_color = vec3(0.0f);
+
+			float n1 = 1.0;
+			float n2 = mat->refractive_index;
+			bool exiting = glm::dot(nnorm, dir) > 0;
+			if(exiting) std::swap(n1, n2);
+			if(exiting) nnorm = -nnorm;
+
+			float reflected = fresnel(n1, n2, dir, nnorm, mat->reflectiveness);
+			float transmitted = 1 - reflected;
+
+			// reflections
+			if(bounces < MAX_BOUNCES && reflected > 0.0){
+				vec3 r = my_reflect(dir, nnorm);
+				reflected_color = get_color(intersection.location, intersection.location + r, bounces + 1);
+			}
+			else{
+				// out of bounces
+				reflected_color = diffuse + ambient * mat->m_kd;
+			}
+			reflected_color += specular;
+
+			if(mat->transparency > 0.0){
+				// REFRACTED
+				if(bounces < MAX_BOUNCES && transmitted > 0.0){
+					vec3 r = my_refract(dir, nnorm, n1/n2);
+					if(glm::length(r) > 1e-6f){
+						transmitted_color = get_color(intersection.location, intersection.location + r, bounces + 1);
+					}
+					else{
+						// TIR should be already handled in reflection, but just in case
+						reflected = 1.0f;
+						transmitted = 0.0f;
+					}
+				}
+				else{
+					// out of bounces
+					transmitted_color = get_background_color(to - from);
+				}
+				// return distance used in beers law
+				if(exiting){
+					vec3 absorbance = kd_to_absorbance(mat->m_kd);
+					float distance = glm::distance(from, intersection.location);
+					vec3 absorb = exp(-absorbance * distance / mat->transparency);
+					transmitted_color *= absorb;
+				}
+			}
+			else{
+				// DIFFUSE
+				transmitted_color = diffuse + ambient * mat->m_kd;
+			}
+			
+
+			// float local_i = glm::clamp(1.0f - reflected - transmitted, 0.0f, 1.0f);
+			// if(!exiting) refracted_color *= mat->m_kd;
+			// color =  local_color * local_i + reflected * reflected_color
+			// 	 + transmitted * refracted_color;
+			color = reflected * reflected_color + transmitted * transmitted_color;
+
+			color = glm::clamp(color, 0.0f, 1.0f);
+			return color;
+		}
+		return get_background_color(to - from);
+	}
+
+	vec3 raycast(vec4 _to){
+		return get_color(eye, vec3(_to), 0);
+	}
+};
+
+void A4_Render(
+		// What to render  
+		SceneNode * root,
+
+		// Image to write to, set to a given width and height  
+		Image & image,
+
+		// Viewing parameters  
+		const glm::vec3 & eye,
+		const glm::vec3 & view,
+		const glm::vec3 & up,
+		double fovy,
+
+		// Lighting parameters  
+		const glm::vec3 & ambient,
+		const std::list<Light *> & lights
+) {
+
+  // Fill in raytracing code here...  
+
+  std::cout << "F20: Calling A4_Render(\n" <<
+		  "\t" << *root <<
+          "\t" << "Image(width:" << image.width() << ", height:" << image.height() << ")\n"
+          "\t" << "eye:  " << glm::to_string(eye) << std::endl <<
+		  "\t" << "view: " << glm::to_string(view) << std::endl <<
+		  "\t" << "up:   " << glm::to_string(up) << std::endl <<
+		  "\t" << "fovy: " << fovy << std::endl <<
+          "\t" << "ambient: " << glm::to_string(ambient) << std::endl <<
+		  "\t" << "lights{" << std::endl;
+
+	for(const Light * light : lights) {
+		std::cout << "\t\t" <<  *light << std::endl;
+	}
+	std::cout << "\t}" << std::endl;
+	std:: cout <<")" << std::endl;
+
+	RayCaster RAYCASTER(root, image, eye, view, up, fovy, ambient, lights);
+
+	size_t h = image.height();
+	size_t w = image.width();
+
+	float total_pixels = h * w;
+
+	vector<vector<float>> offsets = {
+		{0.0f, 0.0f}
+	};
+	#ifdef SUPERSAMPLE
+		const float THIRD = 1.0f/3.0f;
+		offsets = {};
+		for(int i = -1; i < 2; i ++){
+			for(int j = -1; j < 2; j ++){
+				offsets.push_back({THIRD * (float) i, THIRD * (float) j});
+			}
+		}
+	#endif
+
+	for (uint _y = 0; _y < h; ++_y) {
+		for (uint _x = 0; _x < w; ++_x) {
+			if((_y * w + _x) % 2024 == 0){
+				cout << "Progress: " << ((float)(_y * w + _x))/total_pixels << endl;
+			}
+			vec3 pixel_sum = vec3(0.0f);
+			for(auto& offset: offsets){
+				float x = _x + offset[0];
+				float y = _y + offset[1];
+				float d = glm::distance(eye, view);
+				float hh = 2.0f * d * glm::tan(glm::radians(fovy/2.0f));
+				float ratio = hh / (float) h;
+
+				// translate and scale
+				vec4 vc = vec4(
+					((float)x - ((float)w)/2.0f) * (-ratio), 
+					((float) y - ((float)h)/2.0f) * (-ratio), 
+					glm::distance(eye, view) * 1.0f,
+					1.0f);
+
+				vec3 w = glm::normalize(view - eye);
+				vec3 u = glm::normalize(glm::cross(up, w));
+				vec3 v = glm::cross(w, u);
+				
+				// rotate
+				vec4 wc = glm::mat4(
+					glm::vec4(u, 0.0f),
+					glm::vec4(v, 0.0f),
+					glm::vec4(w, 0.0f),
+					glm::vec4(0.0f, 0.0f, 0.0f, 1.0f)
+				) * vc;
+				
+				// final translation
+				for(int i = 0; i < 3; i ++){
+					wc[i] += eye[i];
+				}
+
+				vec3 color = RAYCASTER.raycast(wc);
+				pixel_sum += color;
+			}
+			for(int i = 0; i < 3; i ++){ 
+				image(_x, _y, i) = ((double) pixel_sum[i])/((double) offsets.size());
+			}
+		}
+	}
+
+}

@@ -1,0 +1,14 @@
+# Compilation
+
+From the A0 directory, run:
+```
+  A0$ premake4 gmake
+  A0$ make
+  A0$ ./A0
+```
+
+Project tested on gl46.student.cs in the graphics lab.
+
+# Manual
+
+No additional features.

@@ -1,0 +1,38 @@
+
+# Compilation
+
+From the A3 directory, run:
+```
+  A3$ premake4 gmake
+  A3$ make
+  A3$ ./A3
+```
+
+Project developed and tested on gl46.student.cs in the graphics lab.
+
+# Manual
+
+Additional features:
+- Yoshi puppet! (more details below). I am really proud of this puppet and would like to be considered for the **CS488 Hierarchical Modelling Gallery** :D.
+
+Assumptions/Small Details:
+- Shaders changed to Phong shading
+- When end of undo/redo stack is reached, a message pops up in the debug window. The message disappears upon the next successful undo/redo.
+- Switching to Position/Orientation mode hides selected joints.
+- Initial view position is moved back to not intersect puppet.
+
+# Data Structure Changes
+`SceneNode`
+- `parent` pointer added; allows traversal up the tree (for finding joints)
+- Static `id_to_node` mapping added, allowing reverse mapping from node ID to node.
+- `nodeInstanceCount` made public so it can be accessed by picking logic
+`JointNode`
+- Static `JointNode* headPivot` added. The head pivot (side-to-side motion) is unique due to the assignment requirement, so it is stored globally and treated differently.
+
+
+# Hierarchical model overview
+Yoshi has the standard 15 degrees of freedom mentioned in the assignment spec. In addition, Yoshi has 3 joints in his tail to allow tail wagging. Yoshi's body proportions are more *stubby* than the diagram in the assignement, resulting in shorter legs/neck.
+
+I designed the entire model by hand, using only spheres. The designing was done in Spline, a 3D modelling software, similar to Blender. Then, I copied over each sphere's position/rotation/etc. You can view my original design here: https://app.spline.design/community/file/65f6b1fe-adb8-4db8-b91d-85c2ddd4053e.
+
+Because each body part (eg head) is multiple spheres, I modified the picking code to highlight the entire body part instead of just the selected sphere.

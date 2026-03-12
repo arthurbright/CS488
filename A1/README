@@ -1,0 +1,21 @@
+# Compilation
+```
+premake4 gmake
+make
+./A1
+```
+
+Program was tested on gl46.student.cs in the Graphics Lab.
+
+# Manual
+### Assumptions
+- To prevent clipping, the floor is slightly below the grid instead of at y = 0
+- The player can navigate the entire grid, including the 18x18 border outside the maze
+- Both lshift and rshift can be used to break walls
+- Sphere is a UV sphere; its resolution can be easily tweaked in the code by changing `lon_count` and `lat_count`
+### Extra Features
+- Added Lambertian shading, with a fixed light direction
+- Added ambient lighting to prevent walls from being completely black
+- Added smooth avatar movement by lerping avatar position
+- Avatar has two eyes, and faces direction of movement
+- Avatar rotation is smoothed (again by lerp)
