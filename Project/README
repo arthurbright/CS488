@@ -1,0 +1,42 @@
+
+# Compilation
+
+From the A4 directory, run:
+```
+  A4$ premake4 gmake
+  A4$ make
+  A4$ cd Assets
+  A4/Assets$ ../A4 <path_to_lua_file.lua>
+```
+
+Project developed and tested on gl46.student.cs in the graphics lab.
+
+Note: the original `premake` file has been modified to use release mode, which is faster. Compiler flag `-O2` has also been added.
+
+# Manual
+## Compile-time parameters
+- As mentioned in the assignment spec, `#define RENDER_BOUNDING_VOLUMES` is used to render bounding volumes instead of meshes. It is defined in `mesh.hpp`
+- `#define SUPERSAMPLE` is used to enable 3x3 supersampling. It is commented out at the top of `A4.cpp`, as it causes a 9x slowdown.
+- Lighting model is changed (more detail below). Phong lighting code is still present; uncomment `#define PHONG` at the top of `A4.cpp` to enable it.
+
+## Extra features
+- Implemented reflection/refraction lighting model, using recursive raytracing, Fresnel coefficients, indices of refraction, and Beer's Law.
+    - PhongMaterial has new parameters `reflectiveness`, `transparency`, `refractive_index`. 
+    - `reflectiveness` controls the portion of light reflected; under this model, the portion reflected is at least `reflectiveness` but may increase due to the Fresnel coefficients.
+    - `refractive_index` is straightforward
+    - `transparency`: if set to 0, the material is opaque. Otherwise, `transparency` controls how fast light decays per per unit of distance (as in Beer's Law). Yes, the name `transparency` is kind of backwards here, but I couldn't think of a better name.
+- Option for simple 3x3 supersampling (see above)
+
+Note: refraction for intersecting volumes is not well-defined in my implementation.
+
+## Data Structure Changes
+In some classes like `scenenode.hpp` and `primitive.hpp`, I made fields public. Also, as mentioned above, new lighting parameters added to `phongMaterial.hpp`.
+
+# Additional Images
+- Each of the required images in the assignment also has an `<image>-extra.png` version rendered with supersampling and reflective/refractive materials
+- `Assets/nonhier-no-supersample.png` and `Assets/nonhier-supersample.png` are comparison images for supersampling being enabled/disabled
+- Various images of names `sample_<X>.png`  (eg `sample_long.png`, `sample_transparent.png`) are in the root directory, which I rendered to test different features.
+
+
+# My Unique Scene
+My own scene is defined in `sample.lua`. It is an aesthetic arrangement of objects on a checkerboard, with various material properties such as transparency, translucency, and mirror-reflectiveness. I rendered it into `sample.png` with supersampling enabled and dimensions 1024 * 1024
