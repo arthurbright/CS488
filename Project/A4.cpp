@@ -12,7 +12,8 @@
 #include <random>
 #include <algorithm>
 #include <set>
-
+#include <filesystem>
+#include <iostream>
 
 #include "A4.hpp"
 #include "SceneNode.hpp"
@@ -22,19 +23,24 @@
 #include "polyroots.hpp"
 #include "PerlinNoise.hpp"
 
-const float LENS_RADIUS = 0.0f;
-const float FOCAL_LENGTH = 7.0f;
-const int DOF_NUM_SAMPLES = 1;
-const float BUMP_SCALE = 0.1f;
+const float LENS_RADIUS = 0.12f;
+const float FOCAL_LENGTH = 18.0f;
+const int DOF_NUM_SAMPLES = 5;
+// good number: 15
+const float BUMP_SCALE = 0.02f;
 
 using namespace glm;
 using namespace std;
+namespace fs = std::filesystem;
+
 
 // perlin noise for bump
 const siv::PerlinNoise::seed_type seed = 123456u;
 const siv::PerlinNoise my_perlin{ seed };
 
 inline float get_perlin_noise(vec3 xyz, int octaves = 8){
+	const float SCALE = 0.5;
+	xyz *= SCALE;
 	return my_perlin.normalizedOctave3D_01(xyz[0], xyz[1], xyz[2], octaves);
 }
 
@@ -113,8 +119,8 @@ public:
 	Image & image;
 
 	// Viewing parameters  
-	const glm::vec3 & eye;
-	const glm::vec3 & view;
+	 glm::vec3 & eye;
+	 glm::vec3 & view;
 	const glm::vec3 & up;
 	double fovy;
 
@@ -122,7 +128,8 @@ public:
 	const glm::vec3 & ambient;
 	const std::list<Light *> & lights;
 
-	const vec3 brown = vec3(87, 69, 51)/255.0f;
+	// const vec3 brown = vec3(87, 69, 51)/255.0f;
+	const vec3 brown = vec3(211.0f/255.0f, 242.0f/255.0f, 242.0f/255.0f);
 	const vec3 white = vec3(1.0f);
 	const vec3 blue = vec3(71, 108, 201)/255.0f;
 
@@ -183,8 +190,8 @@ public:
 		Image & image,
 
 		// Viewing parameters  
-		const glm::vec3 & eye,
-		const glm::vec3 & view,
+		 glm::vec3 & eye,
+		 glm::vec3 & view,
 		const glm::vec3 & up,
 		double fovy,
 
@@ -200,6 +207,7 @@ public:
 		// compute simple background color
 		float yt = glm::degrees(glm::asin(to[1]/glm::length(to)));
 
+		// vec3 background_color = brown;
 		vec3 background_color = brown;
 		float r_down = 5;
 		float r_up = 20;
@@ -421,28 +429,37 @@ public:
 			// if entering a positive and alr inside negative, or entering a negative and alr inside positive
 			string name = intersection.object->m_name;
 			bool is_negative = is_negative_geo(intersection.object);
-			GeometryNode* other = nullptr;
-			bool alr_in = false;
+			GeometryNode* other_pos = nullptr;
+			bool alr_in_pos = false;
+			bool alr_in_neg = false;
 			for(auto node: inside){
-				if(node->m_name == name && is_negative_geo(node) != is_negative){
-					alr_in = true;
-					other = node;
-					break;
+				if(node->m_name == name && node->m_nodeId != intersection.object->m_nodeId){
+					if(is_negative_geo(node)){
+						alr_in_neg = true;
+					}
+					else{
+						alr_in_pos = true;
+						other_pos = node;
+					}
 				}
 			}
 
-			if(alr_in){
+			if(alr_in_neg){
+				// just go thru
+				if(exiting) inside.erase(intersection.object);
+				else inside.insert(intersection.object);
+				return computeIntersectionCSG(intersection.location, intersection.location + (_to - _from), inside);
+			}
+			else if(alr_in_pos){
 				if(is_negative){
 					// intersected negative, alr in positive
-					intersection.object = other;
+					intersection.object = other_pos;
 					return intersection;
 				}
 				else{
-					// intersected positive, alr in negative
-					// just go thru
-					if(exiting) inside.erase(intersection.object);
-					else inside.insert(intersection.object);
-					return computeIntersectionCSG(intersection.location, intersection.location + (_to - _from), inside);
+					// intersected positive, alr in positive (SHOULDNT HAPPEN MUCH)
+					cout << "EDGE CASE" << endl;
+					return intersection;
 				}	
 			}
 			else{
@@ -480,7 +497,7 @@ public:
 		return res;
 	}
 
-	const int MAX_BOUNCES = 6;
+	const int MAX_BOUNCES = 5;
 	vec3 get_color(vec3 from, vec3 to, int bounces, set<GeometryNode*>& inside){
 		Intersection intersection = computeIntersectionCSGBump(from, to, inside);
 		// Intersection intersection = computeIntersection(from, to);
@@ -492,8 +509,13 @@ public:
 			vec3 diffuse = vec3(0.0f);
 			vec3 nnorm = glm::normalize(intersection.normal);
 
+			vec3 dir = glm::normalize(to - from);
+			bool exiting = glm::dot(nnorm, dir) > 0;
+			if(exiting) nnorm = -nnorm;
+
 			for(Light* light: lights){
 				// cast shadow ray
+				// set<GeometryNode*> inside_shadow_copy = set<GeometryNode*>();
 				set<GeometryNode*> inside_shadow_copy = inside;
 				Intersection shadow_intersection = computeIntersectionCSGBump(intersection.location, light->position, inside_shadow_copy);
 				
@@ -511,8 +533,6 @@ public:
 				}
 			}
 
-			vec3 dir = glm::normalize(to - from);
-
 			#ifdef PHONG
 				vec3 local_color = diffuse +  specular + ambient * mat->m_kd;
 				return local_color;
@@ -523,9 +543,7 @@ public:
 
 			float n1 = 1.0;
 			float n2 = mat->refractive_index;
-			bool exiting = glm::dot(nnorm, dir) > 0;
 			if(exiting) std::swap(n1, n2);
-			if(exiting) nnorm = -nnorm;
 
 			float reflected = fresnel(n1, n2, dir, nnorm, mat->reflectiveness);
 			float transmitted = 1 - reflected;
@@ -533,7 +551,8 @@ public:
 			// reflections
 			if(bounces < MAX_BOUNCES && reflected > 0.0){
 				vec3 r = my_reflect(dir, nnorm);
-				reflected_color = get_color(intersection.location, intersection.location + r, bounces + 1, inside);
+				set<GeometryNode*> inside_copy = inside;
+				reflected_color = get_color(intersection.location, intersection.location + r, bounces + 1, inside_copy);
 			}
 			else{
 				// out of bounces
@@ -684,16 +703,16 @@ void render_rows(vector<int> y_coords, size_t w, size_t h, Image& image, RayCast
 			}
 
 			progress += 1;
-			if(progress % 2024 == 0){
-				cout << "Progress: " << ((float)(progress))/(w * h) << endl;
-			}
+			// if(progress % (2024 * 32) == 0){
+			// 	cout << "Progress: " << ((float)(progress))/(w * h) << endl;
+			// }
 		}
 	}
 }
 
 
 const int NUM_THREADS = std::thread::hardware_concurrency();
-void A4_Render(
+void A4_Render_Frame(
 		// What to render  
 		SceneNode * root,
 
@@ -701,35 +720,33 @@ void A4_Render(
 		Image & image,
 
 		// Viewing parameters  
-		const glm::vec3 & eye,
-		const glm::vec3 & view,
+		 glm::vec3 & eye,
+		 glm::vec3 & view,
 		const glm::vec3 & up,
 		double fovy,
 
 		// Lighting parameters  
 		const glm::vec3 & ambient,
-		const std::list<Light *> & lights 
+		const std::list<Light *> & lights,
+		bool lerp_cam = false,
+		GeometryNode* lerp_target = nullptr,
+		vec3 cam_offset = vec3(0.0f),
+		bool should_render = true
 ) {
-
-  // Fill in raytracing code here...  
-
-  std::cout << "F20: Calling A4_Render(\n" <<
-		  "\t" << *root <<
-          "\t" << "Image(width:" << image.width() << ", height:" << image.height() << ")\n"
-          "\t" << "eye:  " << glm::to_string(eye) << std::endl <<
-		  "\t" << "view: " << glm::to_string(view) << std::endl <<
-		  "\t" << "up:   " << glm::to_string(up) << std::endl <<
-		  "\t" << "fovy: " << fovy << std::endl <<
-          "\t" << "ambient: " << glm::to_string(ambient) << std::endl <<
-		  "\t" << "lights{" << std::endl;
-
-	for(const Light * light : lights) {
-		std::cout << "\t\t" <<  *light << std::endl;
-	}
-	std::cout << "\t}" << std::endl;
-	std:: cout <<")" << std::endl;
-
 	RayCaster RAYCASTER(root, image, eye, view, up, fovy, ambient, lights);
+
+	float cam_lerp = 0.03f;
+	float view_lerp = 0.045f;
+	if(lerp_cam){
+		vec3 ball_position = vec3(RAYCASTER.inv_transformations[lerp_target][3]);
+		cout << glm::to_string(ball_position) << endl;
+		eye = cam_lerp * (ball_position + cam_offset) + (1 - cam_lerp) * eye;
+		view = view_lerp * (ball_position) + (1 - view_lerp) * view;
+	}
+	RAYCASTER.eye = eye;
+	RAYCASTER.view = view;
+
+	if(!should_render) return;
 
 	size_t h = image.height();
 	size_t w = image.width();
@@ -737,8 +754,6 @@ void A4_Render(
 	float total_pixels = h * w;
 
 	int progress = 0;
-
-	std::cout << "NUMBER OF THREADS: " << NUM_THREADS << std::endl;
 	std::vector<std::thread> threads;
 	int num_threads = std::min((int)h, NUM_THREADS);
 	int rows_per_thread = h / num_threads;
@@ -757,6 +772,367 @@ void A4_Render(
         t.join();
     }
 
-    std::cout << "Rendering complete!\n";
+    // std::cout << "Rendering complete!\n";
+
+}
+
+// find node with name
+GeometryNode* find_geo_node(SceneNode* root, const string& name){
+	if(!root) return nullptr; 
+	if(root->m_name == name && root->m_nodeType == NodeType::GeometryNode){
+		return dynamic_cast<GeometryNode*>(root);
+	}
+
+	for(auto child: root->children){
+		auto k = find_geo_node(child, name);
+		if(k) return k;
+	}
+
+	return nullptr;
+}
+// find node with name
+SceneNode* find_node(SceneNode* root, const string& name){
+	if(!root) return nullptr; 
+	if(root->m_name == name ){
+		return root;
+	}
+
+	for(auto child: root->children){
+		auto k = find_node(child, name);
+		if(k) return k;
+	}
+
+	return nullptr;
+}
+
+string pad_zeroes(int i){
+	string s = to_string(i);
+	while(s.size() < 4){
+		s = "0" + s;
+	}
+	return s;
+}
+
+
+// render whole anim
+void A4_Render(
+		// What to render  
+		SceneNode * root,
+
+		// Image to write to, set to a given width and height  
+		Image & image,
+
+		// Viewing parameters  
+		const glm::vec3 & _eye,
+		const glm::vec3 & _view,
+		const glm::vec3 & up,
+		double fovy,
+
+		// Lighting parameters  
+		const glm::vec3 & ambient,
+		const std::list<Light *> & lights 
+){
+	vec3 eye = _eye;
+	vec3 view = _view;
+	std::cout << "F20: Calling A4_Render_Frame(\n" <<
+		"\t" << *root <<
+		"\t" << "Image(width:" << image.width() << ", height:" << image.height() << ")\n"
+		"\t" << "eye:  " << glm::to_string(eye) << std::endl <<
+		"\t" << "view: " << glm::to_string(view) << std::endl <<
+		"\t" << "up:   " << glm::to_string(up) << std::endl <<
+		"\t" << "fovy: " << fovy << std::endl <<
+		"\t" << "ambient: " << glm::to_string(ambient) << std::endl <<
+		"\t" << "lights{" << std::endl;
+
+	for(const Light * light : lights) {
+		std::cout << "\t\t" <<  *light << std::endl;
+	}
+	std::cout << "\t}" << std::endl;
+	std:: cout <<")" << std::endl;
+
+	std::cout << "NUMBER OF THREADS: " << NUM_THREADS << std::endl;
+
+	// TODO make at least 512
+	const uint width = 512;
+	const uint height = width;
+
+	SceneNode* pendulum = find_node(root, "pendulum");
+	SceneNode* disk = find_node(root, "Bdisk");
+	SceneNode* ball = find_node(root, "Ball");
+	SceneNode* pendulum_end = find_node(root, "pend");
+	SceneNode* ball_pos = find_node(root, "ball_pos");
+	SceneNode* ball2 = find_node(root, "ball2");
+	SceneNode* polisher = find_node(root, "polisher");
+	SceneNode* polisher_pos = find_node(root, "polisher_pos");
+	// SceneNode* polisher2 = find_node(root, "polisher2");
+	// SceneNode* polisher2_pos = find_node(root, "polisher2_pos");
+	SceneNode* landing_n = find_node(root, "Blanding");
+	SceneNode* ball3 = find_node(root, "ball3");
+
+
+
+	if(!polisher_pos) cout << "HIHIHIHI";
+
+	vec3 cam_offset = eye - view;
+	const float G = 9.0f;
+
+
+	// ========================== DEFINE ANIMATION =======================
+	vector<map<SceneNode*, mat4>> frame_transformations;
+
+
+
+	// SWINGING
+	float theta = 3.141592f/4; // 45 deg
+	float pend_len = 6.0f;
+    float ang_vel = 0.0;
+    float prevTheta = theta;
+
+	int FPS_MULTIPLIER = 2;
+	const float dt = 1.0f/24.0f / (float) FPS_MULTIPLIER;
+	const int swing_frames = 256 * FPS_MULTIPLIER;
+
+    for(int f = 0; f < swing_frames; f++){
+        // ang_vel += (-(G/pend_len) * sin(theta)) * dt;
+        // theta += ang_vel * dt;
+
+        // // Compute change in angle
+        // float deltaTheta = theta - prevTheta;
+        // prevTheta = theta;
+
+		map<SceneNode*, mat4> frame;
+		// frame[pendulum] = glm::rotate(mat4(1.0f), deltaTheta, vec3(0.0f, 0.0f, 1.0f));
+		frame_transformations.push_back(frame);
+    }
+
+	// FALLING
+	const int falling_frames = 40  * FPS_MULTIPLIER;
+	vec3 velocity = vec3(0.0f);
+	for(int i = 0; i < falling_frames; i ++){
+		map<SceneNode*, mat4> frame;
+		frame[ball_pos] = glm::translate(mat4(1.0f), velocity * dt);
+		velocity += vec3(0.0f, -G, 0.0f) * dt;
+		frame_transformations.push_back(frame);
+	}
+
+	// BOUNCING
+	float speed = glm::length(velocity);
+	float angle = glm::radians(70.0f);
+	velocity = glm::normalize(vec3(glm::cos(angle), glm::sin(angle), 0.0f)) * speed;
+
+	const int bouncing_frames = 40  * FPS_MULTIPLIER;
+	for(int i = 0; i < bouncing_frames; i ++){
+		map<SceneNode*, mat4> frame;
+		frame[ball_pos] = glm::translate(mat4(1.0f), velocity * dt);
+		velocity += vec3(0.0f, -G, 0.0f) * dt;
+		frame_transformations.push_back(frame);
+	}
+
+	// stay still, other ball falls
+	const int stay_still_frames = 30  * FPS_MULTIPLIER;
+	for(int i = 0; i < stay_still_frames; i ++){
+		map<SceneNode*, mat4> frame;
+		frame[ball2] = glm::translate(mat4(1.0f), velocity * dt);
+		velocity += vec3(0.0f, -G, 0.0f) * dt;
+		frame_transformations.push_back(frame);
+	}
+
+	// polish
+	const int enlarge_frames = 20  * FPS_MULTIPLIER;
+	float prev_scale = 0.0001;
+	for(int i = 0; i < enlarge_frames; i ++){
+		float ratio = (float) (i + 1) / (float) (enlarge_frames);
+		map<SceneNode*, mat4> frame;
+		float desired_scale = (1.0f - glm::cos(ratio * 3.141592))/2.0f / prev_scale;
+		frame[polisher] = glm::scale(mat4(1.0f), vec3(desired_scale, 1.0f, desired_scale));
+		prev_scale = desired_scale * prev_scale;
+		// cout << prev_scale << endl;
+
+		frame_transformations.push_back(frame);
+	}
+	const int drop_frames = 50  * FPS_MULTIPLIER;
+	float total_dist = 3.02f;
+	float prev = 0.0f;
+		for(int i = 0; i < drop_frames; i ++){
+		float ratio = (float) (i + 1) / (float) (drop_frames);
+		map<SceneNode*, mat4> frame;
+		float delta = (-(1.0f - glm::cos(ratio * 3.141592))/2.0f) * total_dist - prev;
+		frame[polisher_pos] = glm::translate(mat4(1.0f), vec3(0.0f, delta, 0.0f));
+		prev = prev + delta;
+
+		frame_transformations.push_back(frame);
+	}
+	const int delarge_frames = 20  * FPS_MULTIPLIER;
+	prev_scale = 1.0;
+	for(int i = 0; i < delarge_frames; i ++){
+		float ratio = (float) (i + 1) / (float) (enlarge_frames);
+		map<SceneNode*, mat4> frame;
+		float desired_scale = (1.0f + glm::cos(ratio * 3.141592))/2.0f / prev_scale;
+		frame[polisher] = glm::scale(mat4(1.0f), vec3(desired_scale, 1.0f, desired_scale));
+		prev_scale = desired_scale * prev_scale;
+		// cout << prev_scale << endl;
+
+		frame_transformations.push_back(frame);
+	}
+
+	// // cut again
+	// prev_scale = 0.0001;
+	// for(int i = 0; i < enlarge_frames; i ++){
+	// 	float ratio = (float) (i + 1) / (float) (enlarge_frames);
+	// 	map<SceneNode*, mat4> frame;
+	// 	float desired_scale = (1.0f - glm::cos(ratio * 3.141592))/2.0f / prev_scale;
+	// 	frame[polisher2] = glm::scale(mat4(1.0f), vec3(desired_scale, 1.0f, desired_scale));
+	// 	prev_scale = desired_scale * prev_scale;
+
+	// 	frame_transformations.push_back(frame);
+	// }
+	// total_dist = 5.0f;
+	// prev = 0.0f;
+	// 	for(int i = 0; i < drop_frames; i ++){
+	// 	float ratio = (float) (i + 1) / (float) (drop_frames);
+	// 	map<SceneNode*, mat4> frame;
+	// 	float delta = (-(1.0f - glm::cos(ratio * 3.141592))/2.0f) * total_dist - prev;
+	// 	frame[polisher2_pos] = glm::translate(mat4(1.0f), vec3(0.0f, 0.0f, delta));
+	// 	prev = prev + delta;
+
+	// 	frame_transformations.push_back(frame);
+	// }
+	// prev_scale = 1.0;
+	// for(int i = 0; i < delarge_frames; i ++){
+	// 	float ratio = (float) (i + 1) / (float) (enlarge_frames);
+	// 	map<SceneNode*, mat4> frame;
+	// 	float desired_scale = (1.0f + glm::cos(ratio * 3.141592))/2.0f / prev_scale;
+	// 	frame[polisher2] = glm::scale(mat4(1.0f), vec3(desired_scale, 1.0f, desired_scale));
+	// 	prev_scale = desired_scale * prev_scale;
+
+	// 	frame_transformations.push_back(frame);
+	// }
+
+	// disintegrate landing
+	total_dist = 4.0f;
+	prev = 0.0f;
+	const int disintegrate_frames = 40  * FPS_MULTIPLIER;
+	for(int i = 0; i < disintegrate_frames; i ++){
+		float ratio = (float) (i + 1) / (float) (disintegrate_frames);
+		map<SceneNode*, mat4> frame;
+		float delta = (-(1.0f - glm::cos(ratio * 3.141592))/2.0f) * total_dist - prev;
+		frame[landing_n] = glm::translate(mat4(1.0f), vec3(0.0f, -delta, 0.0f));
+		prev = prev + delta;
+		frame_transformations.push_back(frame);
+	}
+
+
+	// fall into home
+	const int falling_frames2 = 35  * FPS_MULTIPLIER;
+	velocity = vec3(0.0f);
+	for(int i = 0; i < falling_frames2; i ++){
+		map<SceneNode*, mat4> frame;
+		frame[ball3] = glm::translate(mat4(1.0f), velocity * dt);
+		frame[ball_pos] = glm::translate(mat4(1.0f), velocity * dt);
+		frame[polisher_pos] = glm::translate(mat4(1.0f), velocity * dt);
+
+		velocity += vec3(0.0f, -G, 0.0f) * dt;
+		frame_transformations.push_back(frame);
+	}
+
+	// peace
+	const int peace_frames = 40 * FPS_MULTIPLIER;
+	for(int i = 0; i < peace_frames; i ++){
+		map<SceneNode*, mat4> frame;
+		frame_transformations.push_back(frame);
+	}
+	
+
+
+	// SPINNING
+	int TOTAL_FRAMES = frame_transformations.size();
+	float disk_speed = 1.0f/glm::sqrt(pend_len/G) * dt * 0.96;
+	for(int f = 0; f < TOTAL_FRAMES; f ++){
+		frame_transformations[f][disk] = glm::rotate(mat4(1.0f), disk_speed, vec3(1.0f, 0.0f, 0.0f));
+	}
+	// SWINGING
+		// const int swing_frames = 256;
+
+    for(int f = 0; f < TOTAL_FRAMES; f++){
+        ang_vel += (-(G/pend_len) * sin(theta)) * dt;
+        theta += ang_vel * dt;
+
+        // Compute change in angle
+        float deltaTheta = theta - prevTheta;
+        prevTheta = theta;
+
+		frame_transformations[f][pendulum] = glm::rotate(mat4(1.0f), deltaTheta, vec3(0.0f, 0.0f, 1.0f));
+    }
+
+
+	// ====================================================================
+	// first frame
+	int frame_idx = 0;
+	string prefix = "FinalFrames/f_";
+	// string file_name = prefix + pad_zeroes(frame_idx) + ".png";
+	// Image first_image(width, height);
+	// A4_Render_Frame(root, first_image, eye, view, up, fovy, ambient, lights);
+	// first_image.savePng(file_name);
+
+	int cam_start_move = (192 + 48) * FPS_MULTIPLIER;
+	
+	int START_FRAME = 0;
+	int END_FRAME = std::min((int) frame_transformations.size(), 9999);
+
+
+	// Find what frame to continue on
+	std::vector<std::string> files;
+	for (const auto& entry : fs::directory_iterator("FinalFrames/")) {
+        if (entry.is_regular_file()) {
+            files.push_back(entry.path().filename().string());
+        }
+    }
+	START_FRAME = glm::max((int)files.size() - 1, 0);
+	cout << "RESUMING FROM FRAME " << START_FRAME << endl;
+
+
+
+
+	bool detached = false;
+	for(int i = 0; i < frame_transformations.size(); i ++){
+		auto transformations = frame_transformations[i];
+		cout << "Finished Frame " << i << " ==================================" << endl;
+		frame_idx += 1;
+		string file_name = prefix +  pad_zeroes(i + 1) + ".png";
+
+		for(const auto& pair : transformations) {
+			SceneNode* node = pair.first;
+			mat4 transformation = pair.second;
+			
+			node->set_transform(transformation * node->get_transform());
+		}
+
+		// DETACH
+		if(i == 256 * FPS_MULTIPLIER){
+			detached = true;
+			pendulum_end->children = {};
+			root->children.push_back(ball_pos);
+			ball_pos->translate(vec3(4.242905f, 1.75767f, 0.0f));
+		}
+
+		bool lerp_cam = false;
+		if(i >= cam_start_move){
+			lerp_cam = true;
+		}
+
+		bool should_render = (i >= START_FRAME) && (i < END_FRAME);
+		if(!should_render) cout << "SKIPPING " << i + 1 << endl;
+
+		if(should_render){
+			Image _image(width, height);
+			A4_Render_Frame(root, _image, eye, view, up, fovy, ambient, lights, 
+				lerp_cam,static_cast<GeometryNode*>(ball), cam_offset, should_render);
+			if(should_render) _image.savePng(file_name);
+		}
+		else{
+			A4_Render_Frame(root, image, eye, view, up, fovy, ambient, lights, 
+			lerp_cam,static_cast<GeometryNode*>(ball), cam_offset, should_render);
+		}
+	}
 
 }
